@@ -1,179 +1,235 @@
-"use strict";
-/* ================================================================
-   Twilight Grove 3D — player.js
-   The survivor: a little figure built from rounded primitives —
-   capsule limbs on shoulder and hip pivots, a sphere head with a
-   hair cap and eyes, a backpack, and the stone axe that appears
-   in the right hand once crafted. Also the two structures the
-   player raises by hand: campfires and wooden walls.
-   ================================================================ */
+// player.js - the survivor: a blocky backpacker built from primitives,
+// plus the third-person camera that follows him.
+TG.player = (function () {
+  'use strict';
+  var u = TG.u;
 
-// ---------------- character materials ----------------
-const skinMat  = new THREE.MeshStandardMaterial({ color: 0xf0bd8e, roughness: 0.7 });
-const shirtMat = new THREE.MeshStandardMaterial({ color: 0x2e7f86, roughness: 0.9 });
-const pantsMat = new THREE.MeshStandardMaterial({ color: 0x3a4664, roughness: 0.9 });
-const hairMat  = new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 1 });
-const packMat  = new THREE.MeshStandardMaterial({ color: 0xb07a3f, roughness: 1 });
+  var group = null;         // whole character
+  var legL = null, legR = null;
+  var armL = null, armR = null;
+  var axe = null;
+  var camera = null;
 
-// A limb is a pivot group at the joint with the capsule hanging
-// below it, so rotating the group swings the limb naturally.
-function limb(w, h, d, mat) {
-  const g = new THREE.Group();
-  g.add(cyl(w * 0.52, w * 0.44, h, mat, 0, -h / 2, 0, 10));
-  return g;
-}
+  var pos = { x: 0, z: 2.2 };
+  var heading = Math.PI;    // facing -z, away from the starting camera
+  var camYaw = Math.PI;
+  var camPitch = 0.60;      // radians above the horizon
+  var camDist = 10.2;
+  var walkPhase = 0;
+  var moving = false;
+  var swingT = -1;          // >= 0 while an axe/fist swing is playing
+  var bobY = 0;
 
-// ---------------- the survivor ----------------
-const player = {
-  x: 0, z: 4, yaw: Math.PI,
-  hp: 100, hunger: 88, speed: 6.2,
-  walkPh: 0, swing: 0,
-  group: new THREE.Group(),
-};
-{
-  const g = player.group;
+  var WALK_SPEED = 4.2;
+  var RUN_SPEED = 6.9;
 
-  // torso and backpack
-  g.add(cyl(0.235, 0.315, 0.72, shirtMat, 0, 1.06, 0, 14));
-  g.add(box(0.46, 0.52, 0.20, packMat, 0, 1.08, -0.28));
-
-  // head: a round skull, a hair cap over the top, two bead eyes
-  const headG = new THREE.Group();
-  headG.position.set(0, 1.44, 0);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 18), skinMat);
-  skull.position.set(0, 0.22, 0);
-  shadowed(skull);
-  headG.add(skull);
-  const hair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.275, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
-  hair.position.set(0, 0.245, -0.02);
-  shadowed(hair);
-  headG.add(hair);
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x22242a });
-  for (const ex of [-0.095, 0.095]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), eyeMat);
-    eye.position.set(ex, 0.24, 0.235);
-    headG.add(eye);
+  function box(w, h, d, color, x, y, z) {
+    var m = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshLambertMaterial({ color: color })
+    );
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    return m;
   }
-  g.add(headG);
-  player.head = headG;
 
-  // arms on shoulder pivots; the right one carries a hand sphere
-  player.armL = limb(0.17, 0.62, 0.17, shirtMat);
-  player.armL.position.set(-0.41, 1.38, 0);
-  g.add(player.armL);
-  player.armR = limb(0.17, 0.62, 0.17, shirtMat);
-  player.armR.position.set(0.41, 1.38, 0);
-  g.add(player.armR);
-  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), skinMat);
-  handR.position.set(0, -0.66, 0);
-  shadowed(handR);
-  player.armR.add(handR);
+  function buildCharacter() {
+    group = new THREE.Group();
 
-  // legs on hip pivots
-  player.legL = limb(0.21, 0.68, 0.21, pantsMat);
-  player.legL.position.set(-0.16, 0.70, 0);
-  g.add(player.legL);
-  player.legR = limb(0.21, 0.68, 0.21, pantsMat);
-  player.legR.position.set(0.16, 0.70, 0);
-  g.add(player.legR);
+    // Legs pivot at the hip so they can swing while walking.
+    function makeLeg(side) {
+      var hip = new THREE.Group();
+      hip.position.set(0.11 * side, 0.54, 0);
+      var leg = box(0.17, 0.5, 0.2, 0x2b3a55, 0, -0.25, 0);
+      var shoe = box(0.18, 0.09, 0.27, 0x4a3421, 0, -0.5, 0.03);
+      hip.add(leg);
+      hip.add(shoe);
+      group.add(hip);
+      return hip;
+    }
+    legL = makeLeg(-1);
+    legR = makeLeg(1);
 
-  // the stone axe: a stout handle and a big knapped head, gripped
-  // in the right hand. Hidden until the player crafts it.
-  const axe = new THREE.Group();
-  axe.add(cyl(0.045, 0.05, 0.80, MAT.woodD, 0, -0.34, 0, 8));
-  axe.add(box(0.44, 0.21, 0.10, MAT.rockD, 0.14, -0.62, 0));
-  axe.add(box(0.12, 0.24, 0.11, MAT.rock, 0.34, -0.62, 0));
-  axe.position.set(0, -0.66, 0.06);
-  axe.rotation.z = -0.35;
-  axe.visible = false;
-  player.armR.add(axe);
-  player.axeMesh = axe;
+    // Torso: teal jacket with a darker belt line.
+    var torso = box(0.54, 0.58, 0.3, 0x2e7f86, 0, 0.83, 0);
+    group.add(torso);
+    group.add(box(0.55, 0.09, 0.31, 0x1f5a5e, 0, 0.58, 0));
 
-  g.position.set(player.x, groundH(player.x, player.z), player.z);
-  scene.add(g);
-}
+    // The orange backpack he never takes off.
+    var pack = box(0.42, 0.48, 0.2, 0xe07b39, 0, 0.86, -0.26);
+    group.add(pack);
+    group.add(box(0.34, 0.16, 0.22, 0xb95f27, 0, 1.06, -0.26));
+    group.add(box(0.1, 0.3, 0.05, 0x8a4a1f, -0.24, 0.86, -0.26));
+    group.add(box(0.1, 0.3, 0.05, 0x8a4a1f, 0.24, 0.86, -0.26));
 
-// ---------------- campfires ----------------
-// A ring of stones, crossed logs, two nested flame cones, a warm
-// point light and a column of rising ember particles. Standing
-// near one heals the player and cooks raw meat (see main.js).
-const fires = [];
-function buildFire(x, z) {
-  const g = new THREE.Group();
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * TAU;
-    const st = new THREE.Mesh(new THREE.DodecahedronGeometry(0.17, 0), MAT.rockD);
-    st.position.set(Math.cos(a) * 0.85, 0.10, Math.sin(a) * 0.85);
-    shadowed(st);
-    g.add(st);
+    // Arms pivot at the shoulder.
+    function makeArm(side) {
+      var sh = new THREE.Group();
+      sh.position.set(0.34 * side, 1.08, 0);
+      var arm = box(0.14, 0.46, 0.16, 0x2a6e73, 0, -0.2, 0);
+      var hand = box(0.13, 0.1, 0.14, 0xf2c79b, 0, -0.46, 0);
+      sh.add(arm);
+      sh.add(hand);
+      group.add(sh);
+      return sh;
+    }
+    armL = makeArm(-1);
+    armR = makeArm(1);
+
+    // The stone axe hangs in the right hand once crafted.
+    axe = new THREE.Group();
+    var handle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.035, 0.52, 6),
+      new THREE.MeshLambertMaterial({ color: 0x8a5a2b })
+    );
+    handle.rotation.z = 0.5;
+    var headStone = box(0.2, 0.13, 0.06, 0x9aa0a6, 0.14, 0.2, 0);
+    axe.add(handle);
+    axe.add(headStone);
+    axe.position.set(0, -0.5, 0.05);
+    axe.visible = false;
+    armR.add(axe);
+
+    // Head with a cap of brown hair.
+    var headG = new THREE.Group();
+    headG.position.y = 1.3;
+    headG.add(box(0.36, 0.34, 0.34, 0xf2c79b, 0, 0, 0));
+    headG.add(box(0.39, 0.13, 0.37, 0x5a3a22, 0, 0.16, 0));
+    headG.add(box(0.39, 0.24, 0.1, 0x5a3a22, 0, 0.02, -0.14));
+    group.add(headG);
   }
-  for (let i = 0; i < 3; i++) {
-    const log = cyl(0.07, 0.07, 0.95, MAT.woodD, 0, 0.16, 0, 6);
-    log.rotation.z = Math.PI / 2.3;
-    log.rotation.y = (i / 3) * Math.PI;
-    g.add(log);
-  }
-  const flame = new THREE.Mesh(
-    new THREE.ConeGeometry(0.34, 1.05, 8),
-    new THREE.MeshBasicMaterial({ color: 0xff7a26, transparent: true, opacity: 0.92 }));
-  flame.position.y = 0.62;
-  g.add(flame);
-  const flame2 = new THREE.Mesh(
-    new THREE.ConeGeometry(0.19, 0.70, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffd23e, transparent: true, opacity: 0.95 }));
-  flame2.position.y = 0.55;
-  g.add(flame2);
-  const light = new THREE.PointLight(0xff8a3d, 2.4, 17, 1.6);
-  light.position.y = 1.1;
-  g.add(light);
 
-  // embers: points that drift upward and recycle at the base
-  const N = 46;
-  const pp = new Float32Array(N * 3);
-  const seeds = [];
-  for (let i = 0; i < N; i++) {
-    pp[i * 3] = R(-0.3, 0.3);
-    pp[i * 3 + 1] = R(0.2, 2.4);
-    pp[i * 3 + 2] = R(-0.3, 0.3);
-    seeds.push(R(0.5, 1.4));
+  function build(scene) {
+    buildCharacter();
+    scene.add(group);
+    camera = new THREE.PerspectiveCamera(57, 1, 0.1, 700);
+    placeCamera(0);
   }
-  const pGeo = new THREE.BufferGeometry();
-  pGeo.setAttribute("position", new THREE.BufferAttribute(pp, 3));
-  const pts = new THREE.Points(pGeo, new THREE.PointsMaterial({
-    color: 0xffb35c, size: 0.09, transparent: true, opacity: 0.9,
-    blending: THREE.AdditiveBlending, depthWrite: false,
-  }));
-  g.add(pts);
 
-  g.position.set(x, groundH(x, z) + 0.03, z);
-  scene.add(g);
-  const f = { x, z, group: g, flame, flame2, light, pts, seeds, cookT: 0 };
-  fires.push(f);
-  obstacles.push({ x, z, r: 1.05, fire: f });
-  return f;
-}
-
-// ---------------- wooden walls ----------------
-// Four uneven planks on two rails, with a little health bar that
-// floats above the wall and faces the camera. Wolves chew through
-// walls that stand between them and the player.
-const walls = [];
-function buildWall(x, z, yaw) {
-  const g = new THREE.Group();
-  for (let i = 0; i < 4; i++) {
-    g.add(box(0.34, 1.25, 0.09, i % 2 ? MAT.wood : MAT.woodD, -0.52 + i * 0.35, 0.62, 0));
+  function addLook(dx, dy) {
+    camYaw -= dx * 0.0032;
+    camPitch = u.clamp(camPitch + dy * 0.0028, 0.12, 1.25);
   }
-  g.add(box(1.5, 0.14, 0.11, MAT.woodD, 0, 0.95, 0.02));
-  g.add(box(1.5, 0.14, 0.11, MAT.woodD, 0, 0.32, 0.02));
-  g.add(box(1.3, 0.09, 0.03, new THREE.MeshBasicMaterial({ color: 0x1a1d20 }), 0, 1.48, 0));
-  const barFg = box(1.3, 0.09, 0.035, new THREE.MeshBasicMaterial({ color: 0x7ddb6a }), 0, 1.48, 0);
-  g.add(barFg);
-  g.position.set(x, groundH(x, z), z);
-  g.rotation.y = yaw;
-  scene.add(g);
-  const w = { x, z, hp: 60, maxHp: 60, group: g, barFg, alive: true };
-  walls.push(w);
-  obstacles.push({ x, z, r: 0.85, wall: w });
-  return w;
-}
+
+  function addZoom(delta) {
+    camDist = u.clamp(camDist + (delta > 0 ? 1 : -1) * 0.9, 5, 16);
+  }
+
+  function swing() {
+    if (swingT < 0) swingT = 0;
+  }
+
+  function setAxeVisible(v) {
+    if (axe) axe.visible = v;
+  }
+
+  // Push a circle (the player) out of every blocking circle it overlaps.
+  function collide(colliders, extra) {
+    var r = 0.42;
+    var lists = [colliders, extra || []];
+    for (var li = 0; li < lists.length; li++) {
+      var list = lists[li];
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        var d = u.dist2D(pos.x, pos.z, c.x, c.z);
+        var min = r + c.r;
+        if (d < min && d > 0.0001) {
+          var push = (min - d);
+          pos.x += (pos.x - c.x) / d * push;
+          pos.z += (pos.z - c.z) / d * push;
+        }
+      }
+    }
+    var rad = u.dist2D(pos.x, pos.z, 0, 0);
+    var maxR = TG.world.WORLD_RADIUS - 1;
+    if (rad > maxR) {
+      pos.x *= maxR / rad;
+      pos.z *= maxR / rad;
+    }
+  }
+
+  // input: {f, b, l, r, run} booleans from the keyboard.
+  function update(dt, input, extraColliders) {
+    var ix = (input.r ? 1 : 0) - (input.l ? 1 : 0);
+    var iz = (input.f ? 1 : 0) - (input.b ? 1 : 0);
+    moving = ix !== 0 || iz !== 0;
+    if (moving) {
+      // Move relative to where the camera is looking.
+      var sin = Math.sin(camYaw);
+      var cos = Math.cos(camYaw);
+      var mx = (sin * iz + cos * ix);
+      var mz = (cos * iz - sin * ix);
+      var len = Math.sqrt(mx * mx + mz * mz) || 1;
+      var speed = input.run ? RUN_SPEED : WALK_SPEED;
+      pos.x += (mx / len) * speed * dt;
+      pos.z += (mz / len) * speed * dt;
+      var targetHeading = Math.atan2(mx / len, mz / len);
+      heading = u.angleLerp(heading, targetHeading, Math.min(1, dt * 12));
+      walkPhase += dt * speed * 2.1;
+    }
+    collide(TG.world.colliders, extraColliders);
+
+    var groundY = TG.world.heightAt(pos.x, pos.z);
+    bobY = moving ? Math.abs(Math.sin(walkPhase)) * 0.05 : 0;
+    group.position.set(pos.x, groundY + bobY, pos.z);
+    group.rotation.y = heading;
+
+    // Limb animation: legs and the free arm swing, the axe arm chops.
+    var swingAmp = moving ? 0.55 : 0;
+    legL.rotation.x = Math.sin(walkPhase) * swingAmp;
+    legR.rotation.x = -Math.sin(walkPhase) * swingAmp;
+    armL.rotation.x = -Math.sin(walkPhase) * swingAmp * 0.7;
+    if (swingT >= 0) {
+      swingT += dt / 0.3;
+      if (swingT >= 1) {
+        swingT = -1;
+        armR.rotation.x = 0;
+      } else {
+        var k = Math.sin(swingT * Math.PI);
+        armR.rotation.x = -0.4 - k * 1.9;
+      }
+    } else {
+      armR.rotation.x = Math.sin(walkPhase) * swingAmp * 0.7;
+    }
+    placeCamera(dt);
+  }
+
+  function placeCamera() {
+    var targetY = TG.world.heightAt(pos.x, pos.z) + 1.15;
+    var cx = pos.x - Math.sin(camYaw) * Math.cos(camPitch) * camDist;
+    var cz = pos.z - Math.cos(camYaw) * Math.cos(camPitch) * camDist;
+    var cy = targetY + Math.sin(camPitch) * camDist;
+    var minY = TG.world.heightAt(cx, cz) + 0.5;
+    if (cy < minY) cy = minY;
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(pos.x, targetY, pos.z);
+  }
+
+  function setView(yaw, pitch, dist) {
+    camYaw = yaw;
+    camPitch = pitch;
+    camDist = dist;
+  }
+
+  function setPosition(x, z, newHeading) {
+    pos.x = x;
+    pos.z = z;
+    if (newHeading !== undefined) heading = newHeading;
+  }
+
+  return {
+    build: build,
+    update: update,
+    addLook: addLook,
+    addZoom: addZoom,
+    swing: swing,
+    setAxeVisible: setAxeVisible,
+    setView: setView,
+    setPosition: setPosition,
+    pos: pos,
+    get heading() { return heading; },
+    get camera() { return camera; },
+    get group() { return group; },
+    get moving() { return moving; }
+  };
+})();
