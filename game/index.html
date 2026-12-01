@@ -1,168 +1,242 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Twilight Grove 3D - Survive Three Nights</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Twilight Grove 3D — a tiny survival game</title>
 <style>
-  * { box-sizing: border-box; }
+  /* Twilight Grove HUD: frosted panels over the 3D view.
+     Clock top-left, score top-right, vitals bottom-left,
+     inventory bottom-centre, build menu bottom-right. */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
-    margin: 0; padding: 0; overflow: hidden; background: #06090a;
-    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
-    -webkit-user-select: none; user-select: none;
+    width: 100%; height: 100%; overflow: hidden; background: #0a0e12;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #eef3ea; -webkit-user-select: none; user-select: none;
   }
-  canvas { display: block; }
+  #app { position: fixed; inset: 0; }
+  canvas.webgl { display: block; width: 100%; height: 100%; cursor: grab; }
+  canvas.webgl:active { cursor: grabbing; }
 
-  #hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
   .panel {
-    position: absolute;
-    background: rgba(14, 22, 16, 0.74);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 12px;
-    color: #f2f0e4;
-    padding: 12px 16px;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-  }
-  .ptitle { font-size: 11px; letter-spacing: 3px; color: #e8c97a; font-weight: 600; }
-
-  /* top-left status */
-  .status { top: 14px; left: 14px; min-width: 248px; }
-  .status .day { font-size: 27px; font-weight: 800; line-height: 1.15; }
-  .status .phase { font-size: 13px; color: #d8d4c4; }
-  .status .nights { font-size: 12.5px; color: #e8e2ce; margin-top: 2px; }
-  .status .nights.danger { color: #ff9d7a; font-weight: 700; }
-  .status .objective { font-size: 12.5px; font-weight: 700; color: #ffd968; margin-top: 4px; }
-
-  /* top-right score + help */
-  .score { top: 14px; right: 14px; text-align: right; min-width: 138px; }
-  .score .score-num { font-size: 31px; font-weight: 800; color: #ffd968; line-height: 1.05; }
-  .score .driven { font-size: 12px; color: #d8d4c4; }
-  .help { top: 116px; right: 14px; font-size: 12.5px; line-height: 1.8; max-width: 262px; }
-  .key {
-    display: inline-block; background: rgba(255, 255, 255, 0.16);
-    border: 1px solid rgba(255, 255, 255, 0.28); border-bottom-width: 2px;
-    border-radius: 5px; padding: 0 5px; margin-right: 2px;
-    font-weight: 700; font-size: 11.5px; line-height: 1.5;
+    background: rgba(10, 16, 12, .62);
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 10px;
+    backdrop-filter: blur(3px);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
   }
 
-  /* centre notices */
-  .toast {
-    position: absolute; top: 104px; left: 50%; transform: translateX(-50%);
-    background: rgba(14, 22, 16, 0.8); border: 1px solid rgba(255, 255, 255, 0.15);
-    padding: 8px 22px; border-radius: 999px;
-    color: #ffe9b0; font-weight: 700; font-size: 15px; white-space: nowrap;
-  }
-  .banner {
-    position: absolute; top: 148px; left: 50%; transform: translateX(-50%);
-    background: rgba(14, 22, 16, 0.82); border: 1px solid rgba(255, 217, 104, 0.35);
-    padding: 14px 34px; border-radius: 12px;
-    color: #ffe9b0; font-weight: 800; font-size: 27px; white-space: nowrap;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
-  }
+  /* clock / day counter */
+  #clock { position: absolute; top: 14px; left: 14px; padding: 10px 14px; min-width: 178px; }
+  #clock .game-name { font-size: 11px; letter-spacing: 2.5px; color: #ffd98a; font-weight: 700; }
+  #clock .day { font-size: 22px; font-weight: 800; margin-top: 2px; }
+  #clock .phase { font-size: 12.5px; color: #bcd3b2; margin-top: 1px; }
+  #clock .nights { font-size: 12px; color: #ffb27a; margin-top: 3px; font-weight: 600; }
+  #clock .obj { font-size: 12px; color: #ffd98a; margin-top: 4px; font-weight: 700; }
 
-  /* bottom-left vitals */
-  .vitals { left: 14px; bottom: 14px; width: 262px; }
-  .vrow { display: flex; align-items: center; gap: 10px; margin: 5px 0; }
-  .vlabel { font-size: 11px; letter-spacing: 2px; font-weight: 700; width: 54px; }
-  .bar { flex: 1; height: 13px; background: rgba(255, 255, 255, 0.14); border-radius: 7px; overflow: hidden; }
-  .fill { height: 100%; border-radius: 7px; transition: width 0.25s ease; }
-  .fill.health { background: linear-gradient(90deg, #ff5f6d, #ff8f7a); }
-  .fill.food { background: linear-gradient(90deg, #ffb03a, #ffd23e); }
-  .vnum { font-weight: 800; width: 30px; text-align: right; }
+  /* score */
+  #scorebox { position: absolute; top: 14px; right: 14px; padding: 10px 16px; text-align: right; }
+  #scorebox .lab { font-size: 10.5px; letter-spacing: 2px; color: #bcd3b2; }
+  #scorebox .val { font-size: 24px; font-weight: 800; color: #ffe9a8; line-height: 1.05; }
+  #scorebox .kills { font-size: 12px; color: #d8e6cf; }
 
-  /* bottom-centre hint + inventory */
-  .bottom-center {
-    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-    display: flex; flex-direction: column; align-items: center; gap: 8px;
-  }
-  .hint {
-    background: rgba(14, 22, 16, 0.8); color: #f2f0e4;
-    padding: 7px 18px; border-radius: 999px; font-size: 13.5px;
-    border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap;
-  }
-  .inv {
-    display: flex; gap: 8px;
-    background: rgba(14, 22, 16, 0.74); padding: 8px; border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-  }
-  .slot {
-    width: 64px; text-align: center; padding: 6px 2px 4px;
-    border-radius: 9px; background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1); color: #f2f0e4;
-  }
-  .slot.ready { border-color: #ffd968; box-shadow: 0 0 0 1px rgba(255, 217, 104, 0.45); }
-  .sicon { font-size: 22px; line-height: 1.2; }
-  .sname { font-size: 9px; letter-spacing: 1px; color: #cfcaba; }
-  .snum { font-size: 16px; font-weight: 800; }
-  .sstate { font-size: 9px; color: #ffd968; min-height: 11px; font-weight: 700; }
-  .sstate.gold { color: #ffcf4d; }
+  /* health and food bars */
+  #vitals { position: absolute; left: 14px; bottom: 14px; padding: 12px 14px; width: 264px; }
+  .bar-row { display: flex; align-items: center; gap: 9px; margin-top: 8px; }
+  .bar-row:first-child { margin-top: 0; }
+  .bar-lab { width: 58px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: #d8e6cf; }
+  .bar { flex: 1; height: 15px; border-radius: 8px; background: rgba(255, 255, 255, .13); overflow: hidden; border: 1px solid rgba(0, 0, 0, .45); }
+  .bar > div { height: 100%; border-radius: 8px; transition: width .18s ease; }
+  #hpfill { background: linear-gradient(90deg, #e5484d, #ff7a5c); width: 100%; }
+  #foodfill { background: linear-gradient(90deg, #e8a13a, #ffd23e); width: 100%; }
+  .bar-num { width: 34px; text-align: right; font-size: 12.5px; font-weight: 700; }
 
-  /* right build menu */
-  .build { right: 14px; bottom: 14px; width: 248px; padding: 10px 12px; }
-  .brow {
-    display: flex; align-items: center; gap: 8px;
-    padding: 6px 8px; margin-top: 5px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 9px;
-  }
-  .brow.cant { opacity: 0.45; }
-  .brow.done { opacity: 0.6; border-color: rgba(255, 217, 104, 0.45); }
-  .bkey {
-    background: rgba(255, 255, 255, 0.16); border-radius: 5px;
-    padding: 1px 6px; font-weight: 800; font-size: 12px;
-  }
-  .bname { flex: 1; font-weight: 600; font-size: 13px; white-space: nowrap; }
-  .bcost { color: #ffd968; font-size: 11.5px; font-weight: 700; text-align: right; white-space: nowrap; }
+  /* inventory strip */
+  #inv { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 9px 11px; display: flex; gap: 8px; align-items: stretch; }
+  .slot { width: 62px; padding: 6px 4px 5px; border-radius: 8px; text-align: center; background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .12); }
+  .slot .ico { font-size: 19px; line-height: 1.15; }
+  .slot .nm { font-size: 9.5px; letter-spacing: .4px; color: #bcd3b2; margin-top: 1px; }
+  .slot .ct { font-size: 14.5px; font-weight: 800; }
+  .slot.tool { border-color: rgba(255, 217, 138, .55); background: rgba(255, 217, 138, .10); }
+  .slot.dim { opacity: .45; }
 
-  /* floaters, vignette, overlay */
-  .floaters { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 6; }
+  /* build and craft menu */
+  #build { position: absolute; right: 14px; bottom: 14px; padding: 10px 12px; width: 216px; }
+  #build .hd { font-size: 10.5px; letter-spacing: 2px; color: #bcd3b2; margin-bottom: 7px; font-weight: 700; }
+  .bbtn {
+    display: flex; justify-content: space-between; align-items: center; width: 100%;
+    margin-top: 6px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .08);
+    color: #eef3ea; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit;
+  }
+  .bbtn:first-of-type { margin-top: 0; }
+  .bbtn:hover { background: rgba(255, 255, 255, .16); }
+  .bbtn.cant { opacity: .42; cursor: default; }
+  .bbtn .cost { font-size: 11px; color: #ffd98a; font-weight: 700; }
+  .bbtn .key { font-size: 10px; background: rgba(0, 0, 0, .4); border-radius: 4px; padding: 1px 5px; margin-right: 6px; color: #fff; }
+
+  /* contextual prompt, help card, toast and banner */
+  #prompt {
+    position: absolute; left: 50%; bottom: 118px; transform: translateX(-50%);
+    padding: 7px 16px; font-size: 14px; font-weight: 600; color: #fff;
+    white-space: nowrap; opacity: 0; transition: opacity .15s; pointer-events: none;
+  }
+  #prompt.show { opacity: 1; }
+  #prompt b { color: #ffd98a; }
+  #help { position: absolute; top: 110px; right: 14px; padding: 9px 12px; font-size: 11.5px; line-height: 1.75; color: #cfe0c4; width: 196px; }
+  #help b { color: #fff; background: rgba(255, 255, 255, .14); border-radius: 4px; padding: 0 5px; font-weight: 700; }
+  #toast {
+    position: absolute; top: 76px; left: 50%; transform: translateX(-50%);
+    padding: 8px 20px; font-size: 14.5px; font-weight: 700; color: #ffe9a8;
+    opacity: 0; transition: opacity .3s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+  #banner {
+    position: absolute; top: 17%; left: 50%; transform: translateX(-50%) scale(.92);
+    padding: 13px 34px; font-size: 27px; font-weight: 900; letter-spacing: .6px; color: #ffe9a8;
+    text-shadow: 0 3px 14px rgba(0, 0, 0, .65);
+    opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; z-index: 15; white-space: nowrap;
+  }
+  #banner.show { opacity: 1; transform: translateX(-50%) scale(1); }
+
+  /* damage vignette and floating combat text */
+  #hurt { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 55%, rgba(200, 20, 20, .5) 100%); }
   .floater {
-    position: absolute; transform: translate(-50%, -100%);
-    font-weight: 800; font-size: 16px; color: #ffffff;
-    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.75); white-space: nowrap;
+    position: absolute; font-size: 15px; font-weight: 800; color: #ffe9a8;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, .8); pointer-events: none;
+    transform: translate(-50%, -50%); white-space: nowrap;
   }
-  .floater.bad { color: #ff5f4d; font-size: 20px; }
-  .floater.good { color: #9fe870; }
-  .floater.gold { color: #ffcf4d; }
-  .floater.hit { color: #ffe9b0; }
-  .vignette {
-    position: fixed; inset: 0; pointer-events: none; z-index: 7; opacity: 0;
-    background: radial-gradient(ellipse at center, transparent 52%, rgba(205, 25, 10, 0.55) 100%);
-  }
+  .floater.bad { color: #ff8a7a; }
+  .floater.good { color: #a8ffb0; }
+
+  /* start and end overlays */
   .overlay {
-    position: fixed; inset: 0; z-index: 10;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(5, 10, 8, 0.45);
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(1000px 620px at 50% 42%, rgba(24, 38, 28, .88), rgba(5, 8, 6, .94));
+    z-index: 20; text-align: center;
   }
-  .ov-card {
-    text-align: center; color: #f2f0e4;
-    background: rgba(14, 22, 16, 0.9);
-    border: 1px solid rgba(255, 217, 104, 0.35); border-radius: 16px;
-    padding: 36px 48px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  .overlay .card { max-width: 560px; padding: 34px 44px; }
+  .overlay h1 { font-size: 41px; letter-spacing: 1px; color: #ffe9a8; font-weight: 900; text-shadow: 0 4px 22px rgba(0, 0, 0, .6); }
+  .overlay h1 .dim3d { color: #8fd0ff; }
+  .overlay p { margin-top: 12px; font-size: 14.5px; line-height: 1.65; color: #d8e6cf; }
+  .overlay .ctl { margin-top: 16px; font-size: 12.5px; line-height: 2; color: #bcd3b2; }
+  .overlay .ctl b { color: #fff; background: rgba(255, 255, 255, .15); border-radius: 4px; padding: 1px 7px; }
+  .bigbtn {
+    margin-top: 22px; padding: 13px 38px; font-size: 16.5px; font-weight: 800; letter-spacing: .5px;
+    color: #23180a; background: linear-gradient(180deg, #ffd98a, #f5a83e);
+    border: none; border-radius: 10px; cursor: pointer; font-family: inherit;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .5);
   }
-  .ov-title { font-size: 34px; font-weight: 800; letter-spacing: 2px; color: #ffd968; }
-  .ov-text { margin: 14px 0 22px; font-size: 15px; line-height: 1.65; color: #e8e2ce; }
-  .ov-btn {
-    background: #ffd968; color: #23190a; border: none; cursor: pointer;
-    font-size: 16px; font-weight: 800; padding: 11px 30px; border-radius: 999px;
-  }
-  .ov-btn:hover { background: #ffe08a; }
+  .bigbtn:hover { filter: brightness(1.08); }
+  #endOverlay { display: none; }
+  #endOverlay h1 { color: #ffb27a; }
+
+  /* hidden JSON state probe used by tests */
+  #state { position: absolute; left: -9999px; top: -9999px; width: 10px; height: 10px; overflow: hidden; }
 </style>
 </head>
 <body>
-<script>
-  // Keep a record of page errors so test harnesses can see them.
-  window.__errors = [];
-  window.addEventListener('error', function (e) {
-    window.__errors.push(String(e.message || e.type));
-  });
-</script>
+<div id="app"></div>
+
+<div id="clock" class="panel">
+  <div class="game-name">TWILIGHT GROVE 3D</div>
+  <div class="day" id="dayLab">Day 1</div>
+  <div class="phase" id="phaseLab">Morning</div>
+  <div class="nights" id="nightLab">Survive 3 nights</div>
+  <div class="obj" id="objective">Objective: Craft a stone axe</div>
+</div>
+
+<div id="scorebox" class="panel">
+  <div class="lab">SCORE</div>
+  <div class="val" id="scoreVal">0</div>
+  <div class="kills" id="killLab">Wolves driven off: 0</div>
+</div>
+
+<div id="vitals" class="panel">
+  <div class="bar-row"><div class="bar-lab">HEALTH</div>
+    <div class="bar"><div id="hpfill"></div></div><div class="bar-num" id="hpNum">100</div></div>
+  <div class="bar-row"><div class="bar-lab">FOOD</div>
+    <div class="bar"><div id="foodfill"></div></div><div class="bar-num" id="foodNum">100</div></div>
+</div>
+
+<div id="inv" class="panel">
+  <div class="slot" id="slot-wood"><div class="ico">&#x1FAB5;</div><div class="nm">WOOD</div><div class="ct">0</div></div>
+  <div class="slot" id="slot-stone"><div class="ico">&#x1FAA8;</div><div class="nm">STONE</div><div class="ct">0</div></div>
+  <div class="slot" id="slot-berry"><div class="ico">&#x1FAD0;</div><div class="nm">BERRY</div><div class="ct">0</div></div>
+  <div class="slot" id="slot-raw"><div class="ico">&#x1F969;</div><div class="nm">RAW MEAT</div><div class="ct">0</div></div>
+  <div class="slot" id="slot-cooked"><div class="ico">&#x1F356;</div><div class="nm">COOKED</div><div class="ct">0</div></div>
+  <div class="slot dim" id="slot-bandage"><div class="ico">&#x1FA79;</div><div class="nm">BANDAGE</div><div class="ct">0</div></div>
+  <div class="slot tool dim" id="slot-axe"><div class="ico">&#x1FA93;</div><div class="nm">STONE AXE</div><div class="ct" id="axeCt">NONE</div></div>
+</div>
+
+<div id="build" class="panel">
+  <div class="hd">BUILD &amp; CRAFT</div>
+  <button class="bbtn" id="btn-fire"><span><span class="key">1</span>Campfire</span><span class="cost">5 wood · 3 stone</span></button>
+  <button class="bbtn" id="btn-wall"><span><span class="key">2</span>Wooden Wall</span><span class="cost">4 wood</span></button>
+  <button class="bbtn" id="btn-axe"><span><span class="key">3</span>Stone Axe</span><span class="cost">3 wood · 2 stone</span></button>
+  <button class="bbtn" id="btn-torch"><span><span class="key">4</span>Torch</span><span class="cost">3 wood</span></button>
+  <button class="bbtn" id="btn-spike"><span><span class="key">5</span>Spike Trap</span><span class="cost">4 wood · 2 stone</span></button>
+  <button class="bbtn" id="btn-stone"><span><span class="key">6</span>Stone Wall</span><span class="cost">6 stone</span></button>
+  <button class="bbtn" id="btn-bandage"><span><span class="key">7</span>Berry Bandage</span><span class="cost">3 berries</span></button>
+  <button class="bbtn" id="btn-eat"><span><span class="key">F</span>Eat Best Food</span><span class="cost">berry / cooked</span></button>
+</div>
+
+<div id="help" class="panel">
+  <b>W A S D</b> move &nbsp;<b>Mouse</b> look<br>
+  <b>Click</b> lock mouse &nbsp;<b>Esc</b> release<br>
+  <b>Wheel</b> zoom &nbsp;<b>E</b> gather / fight / open<br>
+  <b>1–7</b> build &amp; craft &nbsp;<b>F</b> eat &nbsp;<b>C</b> bandage &nbsp;<b>Shift</b> run
+</div>
+
+<div id="prompt" class="panel"></div>
+<div id="banner" class="panel"></div>
+<div id="toast" class="panel"></div>
+<div id="hurt"></div>
+<div id="floaters"></div>
+
+<div class="overlay" id="startOverlay">
+  <div class="card panel">
+    <h1>TWILIGHT GROVE <span class="dim3d">3D</span></h1>
+    <p>A little valley, one axe's worth of daylight. Gather wood, stone and berries
+       while the sun is up. Raise a campfire and walls before dark — the wolves
+       come with the night, and they are hungry too.</p>
+    <p>Stay by your fire to heal and cook. Survive <b>three nights</b> to win.</p>
+    <div class="ctl">
+      <b>W A S D</b> move &nbsp; <b>Mouse</b> look — starting the game locks the pointer, <b>Esc</b> releases it &nbsp; <b>Wheel</b> zoom<br>
+      <b>E</b> gather / attack / open &nbsp; <b>1</b> campfire &nbsp; <b>2</b> wall &nbsp; <b>3</b> stone axe &nbsp; <b>4</b> torch &nbsp; <b>5</b> spike trap &nbsp; <b>6</b> stone wall &nbsp; <b>7</b> bandage &nbsp; <b>C</b> use bandage &nbsp; <b>F</b> eat<br>
+      Hunt rabbits and deer by day, watch for golden berries and glowing supply caches — and mind the weather:
+      rain shrinks your fire's glow and chills you to the bone. From the second night, an Alpha Wolf leads the pack.
+    </div>
+    <p id="recordLine"></p>
+    <button class="bigbtn" id="btn-start">Start Surviving</button>
+  </div>
+</div>
+
+<div class="overlay" id="endOverlay">
+  <div class="card panel">
+    <h1 id="endTitle">You Did Not Make It</h1>
+    <p id="endText"></p>
+    <button class="bigbtn" id="btn-restart">Try Again</button>
+  </div>
+</div>
+
+<div id="state">{}</div>
+
+<!-- Twilight Grove 3D: vendored engine first, then the game modules
+     in dependency order — foundations, the world and its weather,
+     the survivor and what they build, the creatures, the saved
+     records, the HUD and verbs, and the heartbeat last. Everything
+     is a local file; the game runs fully offline. three.min.js is
+     the stock three.js build. -->
 <script src="vendor/three.min.js"></script>
 <script src="js/utils.js"></script>
 <script src="js/world.js"></script>
 <script src="js/player.js"></script>
+<script src="js/buildings.js"></script>
+<script src="js/wildlife.js"></script>
 <script src="js/creatures.js"></script>
+<script src="js/weather.js"></script>
+<script src="js/savegame.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/main.js"></script>
 </body>
