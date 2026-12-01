@@ -1,363 +1,289 @@
-// world.js - terrain, forest, sky and lights for Twilight Grove.
-// Builds the whole static scene and owns the list of things the player can
-// gather from (trees, rocks, berry bushes).
-TG.world = (function () {
-  'use strict';
-  var u = TG.u;
+"use strict";
+/* ================================================================
+   Twilight Grove 3D — world.js
+   The stage itself: WebGL renderer, scene, camera, lights, the
+   star field, the heightfield terrain with its painted vertex
+   colours, and all of the harvestable nature — pine and leaf
+   trees, boulders and berry bushes — scattered over the valley.
+   ================================================================ */
 
-  var WORLD_RADIUS = 62;      // where the player and creatures may roam
-  var CLEARING_RADIUS = 8.2;   // the dirt patch in the middle of the forest
+// ---------------- renderer / scene / camera ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.domElement.className = "webgl";
+document.getElementById("app").appendChild(renderer.domElement);
 
-  var scene = null;
-  var rng = null;
-  var interactables = [];     // trees, rocks and bushes that can be harvested
-  var colliders = [];         // {x, z, r} circles that block movement
-  var stars = null;
-  var starMat = null;
-  var sun = null;
-  var moon = null;
-  var hemi = null;
-  var falling = [];           // trees currently toppling over
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3e8);
+scene.fog = new THREE.Fog(0x9fd3e8, 55, 165);
 
-  // Shared materials so the whole forest costs a handful of programs.
-  var MAT = {};
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 600);
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
 
-  function makeMaterials() {
-    MAT.trunk = new THREE.MeshLambertMaterial({ color: 0x7a4a26 });
-    MAT.pineA = new THREE.MeshLambertMaterial({ color: 0x359e42 });
-    MAT.pineB = new THREE.MeshLambertMaterial({ color: 0x42b04c });
-    MAT.leafA = new THREE.MeshLambertMaterial({ color: 0x4cb050 });
-    MAT.leafB = new THREE.MeshLambertMaterial({ color: 0x43a047 });
-    MAT.rock = new THREE.MeshLambertMaterial({ color: 0x8d9299 });
-    MAT.rockDark = new THREE.MeshLambertMaterial({ color: 0x757a81 });
-    MAT.berry = new THREE.MeshLambertMaterial({ color: 0xff5b7f, emissive: 0x66182a });
-    MAT.dirt = new THREE.MeshLambertMaterial({ color: 0x8b5e34 });
-    MAT.tuft = new THREE.MeshLambertMaterial({ color: 0x2f8f2e });
+// ---------------- lights ----------------
+// Hemisphere fill, a shadow-casting sun that follows the player,
+// a faint moon for the night, and a whisper of ambient light.
+const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x51713f, 0.85);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight(0xffe3b3, 1.35);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -46;
+sun.shadow.camera.right = 46;
+sun.shadow.camera.top = 46;
+sun.shadow.camera.bottom = -46;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 260;
+sun.shadow.bias = -0.0006;
+scene.add(sun);
+scene.add(sun.target);
+
+const moon = new THREE.DirectionalLight(0x8fb4ff, 0.0);
+moon.position.set(-40, 60, -30);
+scene.add(moon);
+
+const amb = new THREE.AmbientLight(0xffffff, 0.12);
+scene.add(amb);
+
+// ---------------- stars: a dome of points, faded in at night ----------------
+const starMat = new THREE.PointsMaterial({
+  color: 0xdfeaff, size: 1.6, sizeAttenuation: false,
+  transparent: true, opacity: 0, fog: false,
+});
+{
+  const pts = [];
+  for (let i = 0; i < 700; i++) {
+    const a = R(0, TAU), e = Math.acos(R(0.05, 1)), r = 380;
+    pts.push(r * Math.sin(e) * Math.cos(a), r * Math.cos(e) * 0.6 + 8, r * Math.sin(e) * Math.sin(a));
   }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  scene.add(new THREE.Points(geo, starMat));
+}
 
-  // Rolling ground: flat inside the clearing, gentle hills further out.
-  function heightAt(x, z) {
-    var r = Math.sqrt(x * x + z * z);
-    var mask = u.smoothstep(20, 62, r);
-    var bumps = Math.sin(x * 0.08) * Math.cos(z * 0.065) * 2.1 +
-                Math.sin(x * 0.021 + 1.7) * Math.cos(z * 0.017 + 0.6) * 4.4;
-    return bumps * mask;
+// ---------------- terrain ----------------
+const WORLD_R = 92;   // playable radius; the ground mesh runs a bit wider
+
+// Height of the ground at any point. Two gentle sine swells, flattened
+// out near the middle so the camp clearing is level building land.
+function groundH(x, z) {
+  const d = Math.hypot(x, z);
+  let h = Math.sin(x * 0.045) * Math.cos(z * 0.038) * 1.5
+        + Math.sin(x * 0.013 + 2.1) * Math.cos(z * 0.017 + 0.7) * 2.2;
+  const flat = clamp((d - 9) / 16, 0, 1);
+  return h * flat * flat;
+}
+
+{
+  const geo = new THREE.PlaneGeometry(WORLD_R * 2 + 30, WORLD_R * 2 + 30, 96, 96);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const colors = [];
+  const cGrass = new THREE.Color(0x69a24b);
+  const cDry = new THREE.Color(0x8fae54);
+  const cDirt = new THREE.Color(0x8a6f4d);
+  const cRock = new THREE.Color(0x9aa08e);
+  const cTmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), h = groundH(x, z);
+    pos.setY(i, h);
+    // mottled grass, worn to dirt around the camp, grey on high ground
+    const n = 0.5 + 0.5 * Math.sin(x * 0.35 + z * 0.21) * Math.sin(x * 0.11 - z * 0.3);
+    cTmp.copy(cGrass).lerp(cDry, n * 0.55);
+    const d = Math.hypot(x, z);
+    if (d < 8.5) cTmp.lerp(cDirt, 0.55 * (1 - d / 8.5));
+    if (h > 2.4) cTmp.lerp(cRock, clamp((h - 2.4) / 2, 0, 0.5));
+    colors.push(cTmp.r, cTmp.g, cTmp.b);
   }
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
+  ground.receiveShadow = true;
+  scene.add(ground);
 
-  function buildTerrain() {
-    var size = 190;
-    var seg = 110;
-    var geo = new THREE.PlaneGeometry(size, size, seg, seg);
-    geo.rotateX(-Math.PI / 2);
-    var pos = geo.attributes.position;
-    var colors = new Float32Array(pos.count * 3);
-    var cA = new THREE.Color(0x6cbf3f);
-    var cB = new THREE.Color(0x57a834);
-    var cC = new THREE.Color(0x7fca52);
-    var tmp = new THREE.Color();
-    for (var i = 0; i < pos.count; i++) {
-      var x = pos.getX(i);
-      var z = pos.getZ(i);
-      pos.setY(i, heightAt(x, z));
-      var n = Math.sin(x * 0.35 + z * 0.21) * Math.cos(z * 0.29 - x * 0.13);
-      tmp.copy(n > 0.25 ? cC : cA).lerp(cB, u.clamp(0.5 - n * 0.5, 0, 1));
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
-    var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    var mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    scene.add(mesh);
+  // a wide, paler wear ring under the camp dirt, so the clearing
+  // fades into the grass instead of ending at a hard circle edge
+  const ring = new THREE.Mesh(
+    new THREE.CircleGeometry(11.5, 32),
+    new THREE.MeshStandardMaterial({ color: 0x7d6c46, roughness: 1 }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.012;
+  ring.receiveShadow = true;
+  scene.add(ring);
 
-    // The worn dirt patch where camp sits.
-    var dirt = new THREE.Mesh(
-      new THREE.CircleGeometry(CLEARING_RADIUS, 40),
-      MAT.dirt
-    );
-    dirt.rotation.x = -Math.PI / 2;
-    dirt.position.y = 0.03;
-    dirt.receiveShadow = true;
-    scene.add(dirt);
+  // a soft dirt disc right at the camp centre
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(7.6, 28),
+    new THREE.MeshStandardMaterial({ color: 0x77603f, roughness: 1 }));
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.y = 0.02;
+  disc.receiveShadow = true;
+  scene.add(disc);
+}
 
-    // A slightly darker ring of trampled grass around the dirt.
-    var ring = new THREE.Mesh(
-      new THREE.RingGeometry(CLEARING_RADIUS, CLEARING_RADIUS + 2.4, 40),
-      new THREE.MeshLambertMaterial({ color: 0x5da338 })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.025;
-    ring.receiveShadow = true;
-    scene.add(ring);
+// ---------------- shared materials and mesh helpers ----------------
+const MAT = {
+  trunk: new THREE.MeshStandardMaterial({ color: 0x7a5230, roughness: 1 }),
+  pine:  new THREE.MeshStandardMaterial({ color: 0x2e6b34, roughness: 1 }),
+  pineD: new THREE.MeshStandardMaterial({ color: 0x23512a, roughness: 1 }),
+  leaf:  new THREE.MeshStandardMaterial({ color: 0x4d8a3d, roughness: 1 }),
+  leaf2: new THREE.MeshStandardMaterial({ color: 0x67a047, roughness: 1 }),
+  rock:  new THREE.MeshStandardMaterial({ color: 0x8d9299, roughness: 0.95, flatShading: true }),
+  rockD: new THREE.MeshStandardMaterial({ color: 0x6f747b, roughness: 0.95, flatShading: true }),
+  berry: new THREE.MeshStandardMaterial({ color: 0xe0344f, roughness: 0.35, emissive: 0x6e0a1c }),
+  bush:  new THREE.MeshStandardMaterial({ color: 0x3c7031, roughness: 1 }),
+  wood:  new THREE.MeshStandardMaterial({ color: 0x9c6b3f, roughness: 1 }),
+  woodD: new THREE.MeshStandardMaterial({ color: 0x7d5433, roughness: 1 }),
+};
+function shadowed(m) { m.castShadow = true; m.receiveShadow = true; return m; }
+function box(w, h, d, mat, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x || 0, y || 0, z || 0);
+  return shadowed(m);
+}
+function cyl(rt, rb, h, mat, x, y, z, seg) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 8), mat);
+  m.position.set(x || 0, y || 0, z || 0);
+  return shadowed(m);
+}
+
+// ---------------- harvestable nature ----------------
+// resources: things the player can work with the E key.
+// obstacles: circles that keep the player (and only the player) out.
+const resources = [];
+const obstacles = [];
+
+function scatterPos(minD, maxD) {
+  for (let t = 0; t < 40; t++) {
+    const a = R(0, TAU), d = R(minD, maxD);
+    const x = Math.cos(a) * d, z = Math.sin(a) * d;
+    if (obstacles.every(o => dist2d(x, z, o.x, o.z) > 3.4)) return [x, z];
   }
+  return null;
+}
 
-  function buildTufts() {
-    var geo = new THREE.ConeGeometry(0.09, 0.38, 5);
-    var inst = new THREE.InstancedMesh(geo, MAT.tuft, 260);
-    var m = new THREE.Matrix4();
-    var q = new THREE.Quaternion();
-    var s = new THREE.Vector3();
-    var p = new THREE.Vector3();
-    for (var i = 0; i < 260; i++) {
-      var pt = u.ringPoint(rng, 10.5, 60);
-      p.set(pt.x, heightAt(pt.x, pt.z) + 0.16, pt.z);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * Math.PI);
-      var sc = 0.7 + rng() * 0.9;
-      s.set(sc, sc, sc);
-      m.compose(p, q, s);
-      inst.setMatrixAt(i, m);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    scene.add(inst);
-  }
-
-  function pineTree(x, z, scale) {
-    var g = new THREE.Group();
-    var trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.2, 1.1, 6), MAT.trunk);
-    trunk.position.y = 0.55;
-    trunk.castShadow = true;
-    g.add(trunk);
-    var tiers = [1.35, 1.05, 0.72];
-    var mat = rng() > 0.5 ? MAT.pineA : MAT.pineB;
-    for (var i = 0; i < 3; i++) {
-      var cone = new THREE.Mesh(new THREE.ConeGeometry(tiers[i], 1.5, 8), mat);
-      cone.position.y = 1.25 + i * 0.78;
-      cone.castShadow = true;
+function makeTree(x, z, kind) {
+  const g = new THREE.Group();
+  const s = R(0.85, 1.3);
+  g.add(cyl(0.17 * s, 0.27 * s, 1.9 * s, MAT.trunk, 0, 0.95 * s, 0));
+  if (kind ? kind === "pine" : rng() < 0.55) {
+    // pine: four stacked cones, the lowest a shade darker, and a
+    // bare trunk length below them so it reads as a conifer
+    for (let i = 0; i < 4; i++) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry((1.55 - i * 0.33) * s, 1.6 * s, 8), i === 0 ? MAT.pineD : MAT.pine);
+      cone.position.y = (1.75 + i * 0.72) * s;
+      shadowed(cone);
       g.add(cone);
     }
-    place(g, x, z, scale);
-    return g;
+  } else {
+    // broadleaf: three overlapping spheres of leaves, so the
+    // canopy has a silhouette instead of one round blob
+    const c1 = new THREE.Mesh(new THREE.SphereGeometry(1.35 * s, 10, 8), rng() < 0.5 ? MAT.leaf : MAT.leaf2);
+    c1.position.y = 2.6 * s;
+    shadowed(c1);
+    g.add(c1);
+    const c2 = new THREE.Mesh(new THREE.SphereGeometry(0.95 * s, 9, 7), MAT.leaf2);
+    c2.position.set(0.7 * s, 2.0 * s, 0.3 * s);
+    shadowed(c2);
+    g.add(c2);
+    const c3 = new THREE.Mesh(new THREE.SphereGeometry(0.72 * s, 9, 7), MAT.leaf);
+    c3.position.set(-0.68 * s, 2.3 * s, -0.25 * s);
+    shadowed(c3);
+    g.add(c3);
   }
+  g.position.set(x, groundH(x, z) - 0.1, z);
+  g.rotation.y = R(0, TAU);
+  scene.add(g);
+  resources.push({ kind: "tree", x, z, hp: 3, maxHp: 3, group: g, alive: true, fall: 0 });
+  obstacles.push({ x, z, r: 0.55 * s });
+}
 
-  function roundTree(x, z, scale) {
-    var g = new THREE.Group();
-    var trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 1.5, 6), MAT.trunk);
-    trunk.position.y = 0.75;
-    trunk.castShadow = true;
-    g.add(trunk);
-    var mat = rng() > 0.5 ? MAT.leafA : MAT.leafB;
-    var blob = new THREE.Mesh(new THREE.SphereGeometry(1.25, 10, 8), mat);
-    blob.position.y = 2.35;
-    blob.castShadow = true;
-    g.add(blob);
-    var blob2 = new THREE.Mesh(new THREE.SphereGeometry(0.85, 9, 7), mat);
-    blob2.position.set(0.75, 1.95, 0.3);
-    blob2.castShadow = true;
-    g.add(blob2);
-    place(g, x, z, scale);
-    return g;
+function makeRock(x, z) {
+  const g = new THREE.Group();
+  const s = R(0.8, 1.5);
+  const big = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85 * s, 0), MAT.rock);
+  big.scale.y = 0.78;
+  big.position.y = 0.42 * s;
+  shadowed(big);
+  g.add(big);
+  const small = new THREE.Mesh(new THREE.DodecahedronGeometry(0.5 * s, 0), MAT.rockD);
+  small.position.set(0.7 * s, 0.25 * s, 0.3 * s);
+  shadowed(small);
+  g.add(small);
+  const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 * s, 0), MAT.rockD);
+  pebble.position.set(-0.62 * s, 0.16 * s, -0.3 * s);
+  shadowed(pebble);
+  g.add(pebble);
+  g.position.set(x, groundH(x, z), z);
+  g.rotation.y = R(0, TAU);
+  scene.add(g);
+  resources.push({ kind: "rock", x, z, hp: 4, maxHp: 4, group: g, alive: true });
+  obstacles.push({ x, z, r: 0.95 * s });
+}
+
+function berryDots(count, radius, mat, dotSize) {
+  // a little cluster of berries riding on a bush's canopy — each
+  // one planted on the canopy sphere itself, so none float free
+  const dots = new THREE.Group();
+  for (let i = 0; i < count; i++) {
+    const d = new THREE.Mesh(new THREE.SphereGeometry(dotSize, 6, 5), mat);
+    const a = R(0, TAU), e = R(-0.4, 0.9);
+    d.position.set(Math.cos(a) * Math.cos(e) * radius, 0.62 + Math.sin(e) * radius * 0.92, Math.sin(a) * Math.cos(e) * radius);
+    dots.add(d);
   }
+  return dots;
+}
 
-  function place(g, x, z, scale) {
-    g.position.set(x, heightAt(x, z), z);
-    g.rotation.y = rng() * Math.PI * 2;
-    g.scale.setScalar(scale);
-    scene.add(g);
+function makeBush(x, z) {
+  const g = new THREE.Group();
+  const b1 = new THREE.Mesh(new THREE.SphereGeometry(0.85, 9, 7), MAT.bush);
+  b1.position.y = 0.62;
+  shadowed(b1);
+  g.add(b1);
+  const b2 = new THREE.Mesh(new THREE.SphereGeometry(0.6, 8, 6), MAT.bush);
+  b2.position.set(0.55, 0.45, 0.25);
+  shadowed(b2);
+  g.add(b2);
+  const dots = berryDots(13, 0.82, MAT.berry, 0.115);
+  g.add(dots);
+  g.position.set(x, groundH(x, z), z);
+  scene.add(g);
+  resources.push({ kind: "bush", x, z, hp: 1, maxHp: 1, group: g, dots, alive: true, regrow: 0 });
+  obstacles.push({ x, z, r: 0.8 });
+}
+
+// scatter the valley, then plant a few starters near camp so the
+// first minute of the game always has work within sight
+for (let i = 0; i < 64; i++) { const p = scatterPos(11, 86); if (p) makeTree(p[0], p[1]); }
+for (let i = 0; i < 30; i++) { const p = scatterPos(10, 84); if (p) makeRock(p[0], p[1]); }
+for (let i = 0; i < 24; i++) { const p = scatterPos(9, 80);  if (p) makeBush(p[0], p[1]); }
+makeTree(-7.5, -6);
+makeTree(8, -4.5);
+makeRock(-6.5, 6.5);
+makeBush(6, 6.5);
+makeBush(-9, 2);
+
+// grass tufts: one instanced mesh, hundreds of little cones
+{
+  const tuft = new THREE.ConeGeometry(0.16, 0.55, 5);
+  const inst = new THREE.InstancedMesh(tuft, new THREE.MeshStandardMaterial({ color: 0x5d8f3e, roughness: 1 }), 420);
+  const m4 = new THREE.Matrix4();
+  for (let i = 0; i < 420; i++) {
+    const a = R(0, TAU), d = 4 + Math.pow(rng(), 0.7) * 84;
+    const x = Math.cos(a) * d, z = Math.sin(a) * d;
+    m4.makeRotationY(R(0, TAU));
+    m4.setPosition(x, groundH(x, z) + 0.22, z);
+    inst.setMatrixAt(i, m4);
   }
-
-  function rockMesh(x, z, scale) {
-    var geo = new THREE.IcosahedronGeometry(1, 0);
-    var mesh = new THREE.Mesh(geo, rng() > 0.5 ? MAT.rock : MAT.rockDark);
-    mesh.position.set(x, heightAt(x, z) + 0.3 * scale, z);
-    mesh.scale.set(scale, scale * 0.72, scale * (0.8 + rng() * 0.3));
-    mesh.rotation.set(rng() * 0.6, rng() * Math.PI, rng() * 0.6);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    scene.add(mesh);
-    return mesh;
-  }
-
-  function berryBush(x, z, scale) {
-    var g = new THREE.Group();
-    var body = new THREE.Mesh(
-      new THREE.SphereGeometry(0.85, 10, 8),
-      rng() > 0.5 ? MAT.leafA : MAT.leafB
-    );
-    body.position.y = 0.62;
-    body.scale.y = 0.82;
-    body.castShadow = true;
-    g.add(body);
-    var dots = [];
-    for (var i = 0; i < 6; i++) {
-      var d = new THREE.Mesh(new THREE.SphereGeometry(0.09, 6, 5), MAT.berry);
-      var a = rng() * Math.PI * 2;
-      var e = 0.5 + rng() * 0.7;
-      d.position.set(Math.cos(a) * 0.78, e, Math.sin(a) * 0.78);
-      g.add(d);
-      dots.push(d);
-    }
-    place(g, x, z, scale);
-    return { group: g, dots: dots };
-  }
-
-  function scatterNature() {
-    var i, pt;
-    // Pine and round trees form the forest wall and the mid-ground.
-    for (i = 0; i < 52; i++) {
-      pt = u.ringPoint(rng, 12, 58);
-      var scale = 0.85 + rng() * 0.6;
-      var mesh = rng() > 0.38 ? pineTree(pt.x, pt.z, scale) : roundTree(pt.x, pt.z, scale);
-      interactables.push({
-        kind: 'tree', x: pt.x, z: pt.z, r: 0.55 * scale,
-        hp: 4, maxHp: 4, mesh: mesh, alive: true, falling: 0
-      });
-      colliders.push({ x: pt.x, z: pt.z, r: 0.5 * scale });
-    }
-    for (i = 0; i < 15; i++) {
-      pt = u.ringPoint(rng, 11, 52);
-      var rs = 0.65 + rng() * 1.0;
-      var rm = rockMesh(pt.x, pt.z, rs);
-      interactables.push({
-        kind: 'rock', x: pt.x, z: pt.z, r: 1.0 * rs,
-        hp: 5, maxHp: 5, mesh: rm, alive: true, falling: 0
-      });
-      colliders.push({ x: pt.x, z: pt.z, r: 0.95 * rs });
-    }
-    for (i = 0; i < 14; i++) {
-      pt = u.ringPoint(rng, 10.5, 46);
-      var bs = 0.9 + rng() * 0.35;
-      var bush = berryBush(pt.x, pt.z, bs);
-      interactables.push({
-        kind: 'bush', x: pt.x, z: pt.z, r: 0.95 * bs,
-        hp: 999, maxHp: 999, mesh: bush.group, dots: bush.dots,
-        charges: 3, maxCharges: 3, regrow: 0, alive: true, falling: 0
-      });
-    }
-  }
-
-  function buildSky() {
-    // Stars live on a big dome and fade in as the sky darkens.
-    var n = 650;
-    var positions = new Float32Array(n * 3);
-    for (var i = 0; i < n; i++) {
-      var a = rng() * Math.PI * 2;
-      var e = Math.asin(rng() * 0.98);
-      var R = 320;
-      positions[i * 3] = Math.cos(a) * Math.cos(e) * R;
-      positions[i * 3 + 1] = Math.sin(e) * R + 4;
-      positions[i * 3 + 2] = Math.sin(a) * Math.cos(e) * R;
-    }
-    var geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    starMat = new THREE.PointsMaterial({
-      color: 0xcfe0ff, size: 1.7, sizeAttenuation: false,
-      transparent: true, opacity: 0, fog: false, depthWrite: false
-    });
-    stars = new THREE.Points(geo, starMat);
-    scene.add(stars);
-
-    hemi = new THREE.HemisphereLight(0xbfdcff, 0x4a7c43, 0.95);
-    scene.add(hemi);
-
-    sun = new THREE.DirectionalLight(0xfff2d8, 1.15);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -34;
-    sun.shadow.camera.right = 34;
-    sun.shadow.camera.top = 34;
-    sun.shadow.camera.bottom = -34;
-    sun.shadow.camera.far = 160;
-    sun.shadow.bias = -0.0006;
-    scene.add(sun);
-    scene.add(sun.target);
-
-    moon = new THREE.DirectionalLight(0x8fb4ff, 0.0);
-    scene.add(moon);
-    scene.add(moon.target);
-  }
-
-  // Called every frame by main with the current sky state.
-  function setSky(state) {
-    scene.background.copy(state.bg);
-    if (scene.fog) {
-      scene.fog.color.copy(state.bg);
-    }
-    hemi.intensity = state.hemi;
-    hemi.color.copy(state.hemiSky);
-    hemi.groundColor.copy(state.hemiGround);
-    sun.intensity = state.sun;
-    sun.color.copy(state.sunColor);
-    sun.position.copy(state.sunPos);
-    sun.target.position.set(0, 0, 0);
-    moon.intensity = state.moon;
-    moon.position.copy(state.moonPos);
-    moon.target.position.set(0, 0, 0);
-    starMat.opacity = state.stars;
-    if (stars) stars.rotation.y = state.starSpin;
-  }
-
-  function refreshBushDots(bush) {
-    for (var i = 0; i < bush.dots.length; i++) {
-      bush.dots[i].visible = i < bush.charges * 2;
-    }
-  }
-
-  function update(dt) {
-    // Berry bushes slowly grow their fruit back.
-    for (var i = 0; i < interactables.length; i++) {
-      var it = interactables[i];
-      if (it.kind === 'bush' && it.charges < it.maxCharges) {
-        it.regrow += dt;
-        if (it.regrow > 22) {
-          it.regrow = 0;
-          it.charges++;
-          refreshBushDots(it);
-        }
-      }
-    }
-    // Felled trees topple, sink and leave the world.
-    for (var j = falling.length - 1; j >= 0; j--) {
-      var f = falling[j];
-      f.t += dt;
-      var k = Math.min(1, f.t / 0.9);
-      f.mesh.rotation.x = f.dir * k * k * 1.35;
-      if (f.t > 1.6) {
-        f.mesh.position.y -= dt * 1.2;
-      }
-      if (f.t > 2.6) {
-        scene.remove(f.mesh);
-        falling.splice(j, 1);
-      }
-    }
-  }
-
-  // Start a tree falling in a random direction (called when its hp runs out).
-  function fellTree(it) {
-    it.alive = false;
-    falling.push({ mesh: it.mesh, t: 0, dir: rng() > 0.5 ? 1 : -1 });
-    for (var i = 0; i < colliders.length; i++) {
-      if (Math.abs(colliders[i].x - it.x) < 0.01 && Math.abs(colliders[i].z - it.z) < 0.01) {
-        colliders.splice(i, 1);
-        break;
-      }
-    }
-  }
-
-  function build(theScene, seed) {
-    scene = theScene;
-    rng = u.makeRng(seed);
-    makeMaterials();
-    buildTerrain();
-    buildTufts();
-    scatterNature();
-    buildSky();
-    for (var i = 0; i < interactables.length; i++) {
-      if (interactables[i].kind === 'bush') refreshBushDots(interactables[i]);
-    }
-  }
-
-  return {
-    build: build,
-    update: update,
-    setSky: setSky,
-    fellTree: fellTree,
-    refreshBushDots: refreshBushDots,
-    heightAt: heightAt,
-    interactables: interactables,
-    colliders: colliders,
-    WORLD_RADIUS: WORLD_RADIUS,
-    CLEARING_RADIUS: CLEARING_RADIUS
-  };
-})();
+  inst.instanceMatrix.needsUpdate = true;
+  scene.add(inst);
+}
