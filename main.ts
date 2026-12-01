@@ -1,54 +1,40 @@
-// Twilight Grove - make.fun hand-in program.
+// Twilight Grove — hand-in program.
 //
-// Runs under Node 22 with no build step and no dependencies beyond the
-// standard library (this file is erasable TypeScript). It copies the game
-// and its screenshots into the output directory and writes the dossier
-// that the bounty's scorer expects, using the kit's own buildDossier so
-// the bytes match what the scorer computes from the same files.
-//
-// Output directory: $MAKEFUN_OUTPUT_DIR when set, otherwise /output.
-// Running it twice over the same entry produces byte-identical output.
+// Running this file is the whole delivery. It mirrors the playable game and
+// its screenshots into the output directory, then asks the vendored make.fun
+// library to describe exactly those files and writes the result beside them
+// as dossier.json. In the grader the repository sits read-only at /bot and
+// MAKEFUN_OUTPUT_DIR names the writable /output; anywhere else the variable
+// simply points at whatever directory should receive the hand-in.
 
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
 import { buildDossier } from './vendor/makefun-game.ts';
 
-/** The directory this program lives in: the root of the entry. */
-const entryDir = dirname(fileURLToPath(import.meta.url));
-
-/** Where the grader wants the finished entry. */
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-/** The caps from the bounty's gate, passed whole to buildDossier. */
-const CAPS = {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
+// The sealed gate's published limits, passed through so the dossier written
+// here is byte for byte the one the gate builds from the same tree: source
+// text capped at 160 KiB, at most four screenshots of 256 KiB apiece, and a
+// game tree of at most 993 entries, 48 MiB in all, no path over 1000 bytes.
+const GATE_LIMITS = {
+  text_max_bytes: 160 * 1024,
+  screenshots: { max: 4, max_bytes: 256 * 1024 },
   game_max_files: 993,
-  game_max_bytes: 50331648,
+  game_max_bytes: 48 * 1024 * 1024,
+  game_path_max_bytes: 1000,
 };
 
-/** Copy one top-level part of the entry (game/ or screenshots/) across. */
-function copyPart(name: string): void {
-  const from = join(entryDir, name);
-  const to = join(outputDir, name);
-  rmSync(to, { recursive: true, force: true });
-  cpSync(from, to, { recursive: true });
+// The game's home is the folder this file lives in, never the caller's
+// working directory, so the hand-in works from any cwd.
+const homeDir = dirname(fileURLToPath(import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+mkdirSync(outDir, { recursive: true });
+for (const part of ['game', 'screenshots']) {
+  cpSync(join(homeDir, part), join(outDir, part), { recursive: true });
 }
 
-function main(): void {
-  mkdirSync(outputDir, { recursive: true });
-  copyPart('game');
-  copyPart('screenshots');
-  const dossier = buildDossier(outputDir, CAPS);
-  writeFileSync(join(outputDir, 'dossier.json'), dossier);
-  console.log(`twilight-grove: wrote ${join(outputDir, 'dossier.json')} (${dossier.length} bytes)`);
-}
-
-try {
-  main();
-} catch (err) {
-  console.error(`twilight-grove: refused: ${err instanceof Error ? err.message : String(err)}`);
-  process.exitCode = 1;
-}
+// Describe the copies just delivered, not the originals, so the dossier is a
+// picture of the hand-in itself.
+const dossierBytes = buildDossier(outDir, GATE_LIMITS);
+writeFileSync(join(outDir, 'dossier.json'), dossierBytes);
